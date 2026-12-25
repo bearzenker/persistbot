@@ -1,6 +1,8 @@
 """The MVP's acceptance tests: a tick against the scripted model, with faults."""
 
 import json
+import os
+import socket
 import time
 
 import pytest
@@ -451,6 +453,46 @@ def test_a_crash_between_queueing_and_moving_an_incoming_file_is_harmless(bot):
     with bot.db() as db:
         assert len(db.goals()) == 1
     assert not (incoming / "task.txt").exists()
+
+
+def test_only_regular_incoming_files_are_read(bot, tmp_path, monkeypatch):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("SECRET")
+    incoming = bot.base / "incoming"
+    incoming.mkdir(parents=True)
+    (incoming / "a-link").symlink_to(secret)
+    (incoming / "b-dangling").symlink_to(tmp_path / "nowhere")
+    os.mkfifo(incoming / "c-fifo")
+    (incoming / "d-dir").mkdir()
+    monkeypatch.chdir(incoming)  # a socket's path has a short length limit
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind("e-socket")
+    (incoming / "f-task").write_text("Rotate the logs.\n")
+    bot.llm.add(call("goal_done", summary="rotated"))
+    assert bot.tick() == EXIT_OK
+    with bot.db() as db:
+        assert [g["prompt"] for g in db.goals()] == ["Rotate the logs."]
+    assert [p.name for p in (incoming / "done").iterdir()] == ["f-task"]
+    actions = bot.log("action.log")
+    for name in ("a-link", "b-dangling", "c-fifo", "d-dir", "e-socket"):
+        assert f"incoming {name} is not a regular file; ignored" in actions
+    assert "SECRET" not in actions
+    assert secret.read_text() == "SECRET"
+
+
+def test_a_done_directory_that_is_a_link_is_not_followed(bot, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    incoming = bot.base / "incoming"
+    incoming.mkdir(parents=True)
+    (incoming / "done").symlink_to(elsewhere)
+    (incoming / "system.txt").write_text("Rotate the logs.\n")
+    assert bot.tick() == EXIT_OK
+    with bot.db() as db:
+        assert not db.goals()  # queued without a move, it would come back for ever
+    assert not list(elsewhere.iterdir())
+    assert (incoming / "system.txt").exists()
+    assert "done/ is not a usable directory" in bot.log("action.log")
 
 
 # startup problems leave the goal untouched --------------------------------

@@ -10,8 +10,10 @@ A goal is closed only by an explicit `goal_done` call.
 
 from __future__ import annotations
 
+import errno
 import os
 import sqlite3
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,26 +61,75 @@ def _ingest(config: BotConfig, db: store.Store, prompts: list[tuple[str, str]]) 
         _queue(db, text, source)
     if not config.incoming.is_dir():
         return
-    done = config.incoming / "done"
-    for path in sorted(config.incoming.iterdir()):
-        if not path.is_file() or path.name.startswith("."):
-            continue
+    # Whoever may drop files here may not be able to read what the harness
+    # can, so no link in the directory is followed. Everything goes through
+    # open descriptors: a name could be swapped for a link after a check.
+    incoming = os.open(config.incoming, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        names = sorted(n for n in os.listdir(incoming) if n != "done" and not n.startswith("."))
+        if not names:
+            return
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            done = _open_done(incoming)
         except OSError as exc:
-            log.action(f"cannot read incoming file {path.name}: {exc.strerror or exc}", "warning")
-            continue
-        if text.strip():
-            # add_goal returns the open goal when this text is already queued,
-            # so a crash between here and the move cannot duplicate it.
-            _queue(db, text, f"incoming:{path.name}")
-        else:
-            log.action(f"incoming file {path.name} is empty; set aside", "warning")
-        done.mkdir(exist_ok=True)
-        target = done / path.name
-        if target.exists():
-            target = done / f"{path.name}.{int(db.clock())}"
-        os.replace(path, target)
+            # Without somewhere to move them, files would be queued again
+            # each time their goal closed.
+            log.action(
+                f"incoming files not read: done/ is not a usable directory: {exc.strerror or exc}",
+                "warning",
+            )
+            return
+        try:
+            for name in names:
+                _ingest_file(db, incoming, done, name)
+        finally:
+            os.close(done)
+    finally:
+        os.close(incoming)
+
+
+def _open_done(incoming: int) -> int:
+    try:
+        os.mkdir("done", dir_fd=incoming)
+    except FileExistsError:
+        pass
+    return os.open("done", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=incoming)
+
+
+def _ingest_file(db: store.Store, incoming: int, done: int, name: str) -> None:
+    try:
+        text = _read_regular(incoming, name)
+    except OSError as exc:
+        log.action(f"cannot read incoming file {name}: {exc.strerror or exc}", "warning")
+        return
+    if text is None:
+        log.action(f"incoming {name} is not a regular file; ignored", "warning")
+        return
+    if text.strip():
+        # add_goal returns the open goal when this text is already queued,
+        # so a crash between here and the move cannot duplicate it.
+        _queue(db, text, f"incoming:{name}")
+    else:
+        log.action(f"incoming file {name} is empty; set aside", "warning")
+    target = f"{name}.{int(db.clock())}" if name in os.listdir(done) else name
+    os.replace(name, target, src_dir_fd=incoming, dst_dir_fd=done)
+
+
+def _read_regular(directory: int, name: str) -> str | None:
+    """The text of a regular file, or None for a link, FIFO, directory or
+    anything else."""
+    try:
+        # O_NONBLOCK: opening a FIFO must not hang the tick.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENXIO):  # a symbolic link; a socket
+            return None
+        raise
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return None
+    with open(fd, encoding="utf-8", errors="replace") as file:
+        return file.read()
 
 
 def _queue(db: store.Store, text: str, source: str) -> None:
