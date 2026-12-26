@@ -195,10 +195,11 @@ sudo -u persistbot .venv/bin/python bot.py conf/raven.yaml "Find out why /var/lo
 Other ways to give it work:
 
 - `bot.py conf/raven.yaml -f prompt.txt` queues the text of a file.
-- Any file dropped into the bot's `incoming/` directory becomes a goal at
-  the next tick and is moved to `incoming/done/`. Only `persistbot` and
-  root can write there. The bot's own account cannot, so a bot cannot give
-  itself work.
+- Any regular file dropped into the bot's `incoming/` directory becomes a
+  goal at the next tick and is moved to `incoming/done/`. Symbolic links
+  and anything else that is not a regular file are ignored, with a warning
+  in the action log. Only `persistbot` and root can write there. The bot's
+  own account cannot, so a bot cannot give itself work.
 
 A tick with no arguments only continues existing work. Exit codes: `0`
 goal done or nothing to do, `75` deferred on an upstream error, `1` the

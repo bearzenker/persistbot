@@ -45,16 +45,16 @@ This section is what a new session reads to continue. Rewrite it, do not
 append to it, in every push that changes the state of the work. Sessions can
 end without warning, so it must be true at every pushed commit.
 
-- **State:** phases 0 to 4 are done and on `main`. Phase 4a (privilege
-  separation) is finished on `ccr-7e74e664-33adcf` and waits for the owner
-  to merge pull request 13. No phase is in progress.
-- **Next:** phase 5 (phone a friend), once 4a is on `main`. Read "Core
-  model", `docs/persona-pattern.md`, and the "As built" notes of phases 4
-  and 4a first. Friend calls use keys and stay in the harness; nothing in
+- **State:** phases 0 to 4a are done and on `main`. No phase is in
+  progress. Issue 16 (links in `incoming/`) is fixed on
+  `claude/project-thread-0awdve`, in its own pull request.
+- **Next:** phase 5 (phone a friend). Read "Core model",
+  `docs/persona-pattern.md`, and the "As built" notes of phases 4 and 4a
+  first. Friend calls use keys and stay in the harness; nothing in
   phase 5 goes through the runner. The stuck state and the failure counter
   it escalates from are in `tick._fail`.
-- **Waiting on the owner:** merge of 4a; then one real goal on a VM against
-  the LAN model through the systemd timer, with the two accounts and the
+- **Waiting on the owner:** merge of the issue 16 fix; then one real goal
+  on a VM against the LAN model through the systemd timer, with the two accounts and the
   four units, and the tag `v0.1.0`. Build sessions cannot do either: no
   session has run the units under a real systemd. Issue 8 (`find -exec`)
   is backlog by the owner's decision; do not fix it unasked. Issue 7 (keys
@@ -565,6 +565,11 @@ As built:
 - `incoming/`: regular files, sorted by name, dot-files skipped. Each is
   queued, then moved to `incoming/done/`; a name already there gets a
   timestamp suffix. An empty file is moved without becoming a goal.
+  Links are never followed, whether an entry or `done/` itself (issue 16):
+  whoever may drop files could otherwise have the harness read `keys.json`
+  into a goal, or move a file into one of its own directories. Anything not
+  a regular file stays where it is, with a warning each tick. If `done/` is
+  not a real directory, no incoming file is read.
 - A blank prompt on the command line is ignored.
 - `skills` entries must be plain names (letters, digits, `_`, `-`). They
   are not required to exist and are not used yet.
